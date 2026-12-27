@@ -36,7 +36,7 @@ let user, archives = [], games = [], loadId = 0;
 
 async function getJson(url) {
   let response;
-  try { response = await fetch(url); } catch { throw new Error('chess.com est injoignable. Vérifiez votre connexion.'); }
+  try { response = await fetch(url, { cache: 'no-cache' }); } catch { throw new Error('chess.com est injoignable. Vérifiez votre connexion.'); }
   if (response.status === 404) throw new Error('Joueur introuvable sur chess.com.');
   if (response.status === 429) throw new Error('Trop de requêtes vers chess.com. Réessayez dans une minute.');
   if (!response.ok) throw new Error(`chess.com a répondu par une erreur (${response.status}).`);
@@ -48,7 +48,7 @@ async function connect(name) {
   user = name.toLowerCase();
   archives = [];
   games = [];
-  $('puzzles').hidden = true;
+  $('puzzles').hidden = $('refresh').hidden = true;
   $('games').replaceChildren();
   $('older').hidden = true;
   $('status').textContent = 'Chargement des parties…';
@@ -72,16 +72,43 @@ async function loadMonth() {
     const month = (await getJson(archives.at(-1))).games;
     if (id !== loadId) return;
     archives.pop();
-    // Les variantes (Chess960, etc.) ne suivent pas les règles gérées ici.
-    const playable = month.filter(g => g.rules === 'chess' && g.pgn).reverse();
+    const playable = newGames(month);
     games.push(...playable);
-    $('puzzles').hidden = !games.length;
+    $('puzzles').hidden = $('refresh').hidden = !games.length;
     $('games').append(...playable.map(gameRow));
     $('status').textContent = $('games').children.length ? '' : 'Aucune partie classique ce mois-ci.';
   } catch (error) {
     if (id === loadId) $('status').textContent = error.message;
   } finally {
     if (id === loadId) { $('older').disabled = false; $('older').hidden = !archives.length; }
+  }
+}
+
+// Les variantes (Chess960, etc.) ne suivent pas les règles gérées ici.
+function newGames(month) {
+  const known = new Set(games.map(g => g.url));
+  return month.filter(g => g.rules === 'chess' && g.pgn && !known.has(g.url)).reverse();
+}
+
+// Ajoute en tête les parties terminées depuis le chargement, sans perdre les mois déjà affichés.
+async function refresh() {
+  if (!user || $('home').hidden) return;
+  if (!games.length) { connect($('username').value); return; }
+  const id = loadId;
+  $('refresh').disabled = true;
+  $('status').textContent = 'Actualisation…';
+  try {
+    const latest = (await getJson(`${API}${encodeURIComponent(user)}/games/archives`)).archives.at(-1);
+    const month = (await getJson(latest)).games;
+    if (id !== loadId) return;
+    const added = newGames(month);
+    games.unshift(...added);
+    $('games').prepend(...added.map(gameRow));
+    $('status').textContent = added.length ? '' : "Aucune nouvelle partie publiée par chess.com pour l'instant.";
+  } catch (error) {
+    if (id === loadId) $('status').textContent = error.message;
+  } finally {
+    $('refresh').disabled = false;
   }
 }
 
@@ -104,6 +131,8 @@ function gameRow(game) {
 
 $('login').onsubmit = e => { e.preventDefault(); connect($('username').value); };
 $('older').onclick = loadMonth;
+$('refresh').onclick = refresh;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
 /* ---------- Bilan ---------- */
 
@@ -507,6 +536,7 @@ addEventListener('popstate', () => {
   current = null;
   $('review').hidden = true;
   $('home').hidden = false;
+  refresh();
 });
 
 const saved = localStorage.getItem('username');

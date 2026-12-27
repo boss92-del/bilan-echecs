@@ -37,7 +37,8 @@ nav button { flex: 1; font-weight: 600; }
 
 .panel { min-width: 0; background: var(--card); border-radius: 8px; padding: 14px; }
 progress { width: 100%; accent-color: #8fd3c4; }
-#explore, #puzzles { width: 100%; }
+#explore, #puzzles, #refresh { width: 100%; }
+#refresh { margin-bottom: 8px; }
 #puzzles { background: var(--accent); border-color: var(--accent); }
 #review:not(.puzzle) .puzzle-only,
 .puzzle :is(nav, #evalbar, #explore, #graph, #opening, #summary, #moves) { display: none; }
