@@ -37,7 +37,11 @@ nav button { flex: 1; font-weight: 600; }
 
 .panel { min-width: 0; background: var(--card); border-radius: 8px; padding: 14px; }
 progress { width: 100%; accent-color: #8fd3c4; }
-#explore { width: 100%; }
+#explore, #puzzles { width: 100%; }
+#puzzles { background: var(--accent); border-color: var(--accent); }
+#review:not(.puzzle) .puzzle-only,
+.puzzle :is(nav, #evalbar, #explore, #graph, #opening, #summary, #moves) { display: none; }
+.puzzle-only button { flex: 1; }
 #explore[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
 #comment { margin: 12px 0; min-height: 3em; }
 #comment .badge { margin: 0 8px 0 0; }

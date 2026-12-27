@@ -1,7 +1,7 @@
 import { Chess } from './vendor/chess.js';
 import { Chessground } from './vendor/chessground.min.js';
 import { analyseAll, startEngine } from './engine.js';
-import { buildReview, terminalEval, winPercent } from './review.js';
+import { buildReview, findPuzzles, terminalEval, winPercent } from './review.js';
 import { playSound } from './sounds.js';
 
 const API = 'https://api.chess.com/pub/player/';
@@ -27,11 +27,12 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 const frenchSan = san => san.replace(/[KQRBN]/g, p => ({ K: 'R', Q: 'D', R: 'T', B: 'F', N: 'C' })[p]);
+const day = seconds => new Date(seconds * 1000).toLocaleDateString('fr-FR');
 const number = x => x.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /* ---------- Accueil : pseudo et liste des parties ---------- */
 
-let user, archives = [], loadId = 0;
+let user, archives = [], games = [], loadId = 0;
 
 async function getJson(url) {
   let response;
@@ -46,6 +47,8 @@ async function connect(name) {
   const id = ++loadId;
   user = name.toLowerCase();
   archives = [];
+  games = [];
+  $('puzzles').hidden = true;
   $('games').replaceChildren();
   $('older').hidden = true;
   $('status').textContent = 'Chargement des parties…';
@@ -66,11 +69,13 @@ async function loadMonth() {
   $('older').disabled = true;
   $('status').textContent = 'Chargement des parties…';
   try {
-    const { games } = await getJson(archives.at(-1));
+    const month = (await getJson(archives.at(-1))).games;
     if (id !== loadId) return;
     archives.pop();
     // Les variantes (Chess960, etc.) ne suivent pas les règles gérées ici.
-    const playable = games.filter(g => g.rules === 'chess' && g.pgn).reverse();
+    const playable = month.filter(g => g.rules === 'chess' && g.pgn).reverse();
+    games.push(...playable);
+    $('puzzles').hidden = !games.length;
     $('games').append(...playable.map(gameRow));
     $('status').textContent = $('games').children.length ? '' : 'Aucune partie classique ce mois-ci.';
   } catch (error) {
@@ -80,8 +85,10 @@ async function loadMonth() {
   }
 }
 
+const userColor = game => (game.white.username.toLowerCase() === user ? 'white' : 'black');
+
 function gameRow(game) {
-  const color = game.white.username.toLowerCase() === user ? 'white' : 'black';
+  const color = userColor(game);
   const other = game[color === 'white' ? 'black' : 'white'];
   const { result } = game[color];
   const [label, css] = result === 'win' ? ['Victoire', 'win'] : DRAWS.includes(result) ? ['Nulle', 'draw'] : ['Défaite', 'loss'];
@@ -91,7 +98,7 @@ function gameRow(game) {
     el('span', { className: 'meta', textContent: [
       color === 'white' ? 'Blancs' : 'Noirs',
       PACE[game.time_class] ?? game.time_class,
-      new Date(game.end_time * 1000).toLocaleDateString('fr-FR'),
+      day(game.end_time),
     ].join(' · ') })));
 }
 
@@ -107,47 +114,65 @@ const board = Chessground($('board'), {
 // line : coups affichés, soit la partie (history), soit la variante essayée en mode exploration.
 let current; // { history, line, start, evals, known, review, exploring, ply, abort }
 
-async function openGame(game, color) {
+function readGame(game) {
   const chess = new Chess();
-  try { chess.loadPgn(game.pgn); } catch { $('status').textContent = 'Cette partie est illisible.'; return; }
-  const history = chess.history({ verbose: true });
+  try { chess.loadPgn(game.pgn); } catch { return null; }
+  return chess.history({ verbose: true });
+}
+
+async function evaluate(history, signal) {
+  const fens = [history[0].before, ...history.map(m => m.after)];
+  const [book, evals] = await Promise.all([getBook(), analyseAll(fens, signal, p => { $('bar').value = p; })]);
+  return { evals, known: new Map(fens.map((fen, i) => [fen, evals[i]])), review: buildReview(history, evals, book) };
+}
+
+function showProgress(text) {
+  $('progress').hidden = false;
+  $('progress-text').textContent = text;
+  $('bar').hidden = false;
+  $('bar').value = 0;
+}
+
+function showView(puzzle) {
+  $('home').hidden = true;
+  $('review').hidden = false;
+  $('review').classList.toggle('puzzle', puzzle);
+  window.history.pushState('review', '');
+  scrollTo(0, 0);
+}
+
+function showSource(url) {
+  $('source').href = url;
+  $('source').hidden = !/^https:\/\/www\.chess\.com\//.test(url);
+}
+
+async function openGame(game, color) {
+  const history = readGame(game);
+  if (!history) { $('status').textContent = 'Cette partie est illisible.'; return; }
   if (!history.length) { $('status').textContent = "Cette partie n'a aucun coup à analyser."; return; }
 
   const abort = new AbortController();
   const state = current = { history, line: history, start: history[0].before, exploring: false, ply: 0, abort };
-  $('home').hidden = true;
-  $('review').hidden = false;
-  window.history.pushState('review', '');
-  scrollTo(0, 0);
+  showView(false);
 
   const name = side => `${game[side].username} (${game[side].rating})`;
   $('top').textContent = name(color === 'white' ? 'black' : 'white');
   $('bottom').textContent = name(color);
   $('evalbar').classList.toggle('flipped', color === 'black');
-  $('source').href = game.url;
-  $('source').hidden = !/^https:\/\/www\.chess\.com\//.test(game.url);
+  showSource(game.url);
   $('opening').textContent = '';
   $('summary').replaceChildren();
   $('graph').replaceChildren();
-  $('progress').hidden = false;
-  $('progress-text').textContent = 'Analyse en cours…';
-  $('bar').hidden = false;
-  $('bar').value = 0;
+  showProgress('Analyse en cours…');
   $('explore').hidden = true;
   board.set({ orientation: color });
   setExploring(false);
 
   try {
-    const fens = [state.start, ...history.map(m => m.after)];
-    const [book, evals] = await Promise.all([
-      getBook(),
-      analyseAll(fens, abort.signal, p => {
-        $('bar').value = p;
-        $('progress-text').textContent = `Analyse en cours… ${Math.round(p * 100)} %`;
-      }),
-    ]);
+    const result = await evaluate(history, abort.signal);
     if (state !== current) return;
-    Object.assign(state, { evals, known: new Map(fens.map((fen, i) => [fen, evals[i]])), review: buildReview(history, evals, book) });
+    Object.assign(state, result);
+    savePuzzles(game, history, result);
     $('progress').hidden = true;
     $('explore').hidden = false;
     renderSummary(game);
@@ -233,6 +258,7 @@ function setExploring(exploring) {
 $('explore').onclick = () => setExploring(!current.exploring);
 
 function playMove(from, to) {
+  if (current.puzzle) { tryMove(from, to); return; }
   const { line, ply, start } = current;
   // shortcut: promotion toujours en dame ; proposer un choix si les sous-promotions manquent.
   const move = new Chess(line[ply - 1]?.after ?? start).move({ from, to, promotion: 'q' });
@@ -342,11 +368,130 @@ function go(ply) {
   document.querySelectorAll('[data-go="next"],[data-go="last"]').forEach(b => { b.disabled = ply === moves.length; });
 }
 
+/* ---------- Problèmes personnalisés ---------- */
+
+// Par joueur, sur cet appareil : adresses des parties déjà analysées et problèmes trouvés.
+const puzzleKey = () => `puzzles:${user}`;
+const loadPuzzles = () => JSON.parse(localStorage.getItem(puzzleKey())) ?? { games: [], list: [] };
+function storePuzzles(store) {
+  // Mémoire pleine ou interdite : les problèmes seront seulement recalculés la prochaine fois.
+  try { localStorage.setItem(puzzleKey(), JSON.stringify(store)); } catch (error) { console.warn(error); }
+}
+
+function savePuzzles(game, history, { evals, review }) {
+  const store = loadPuzzles();
+  if (store.games.includes(game.url)) return [];
+  const color = userColor(game);
+  const found = findPuzzles(history, evals, review, color[0]).map(p => ({
+    ...p, url: game.url, opponent: game[color === 'white' ? 'black' : 'white'].username, date: game.end_time,
+  }));
+  store.games.push(game.url);
+  store.list.push(...found);
+  storePuzzles(store);
+  return found;
+}
+
+const sameAs = a => b => a.url === b.url && a.fen === b.fen;
+
+function openPuzzles() {
+  // pending : à résoudre dans cette session ; done : parties déjà fouillées, même si la mémoire est indisponible.
+  const { games: done, list } = loadPuzzles();
+  current = { puzzle: {}, pending: list.filter(p => !p.solved), done: new Set(done), abort: new AbortController() };
+  showView(true);
+  nextPuzzle();
+}
+
+async function nextPuzzle() {
+  const state = current;
+  state.puzzle = {};
+  $('solution').disabled = $('next-puzzle').disabled = true;
+  $('comment').textContent = '';
+  try {
+    while (!state.pending.length) {
+      const game = games.find(g => !state.done.has(g.url));
+      if (game) {
+        const history = readGame(game);
+        if (history?.length) {
+          showProgress(`Recherche de problèmes dans votre partie du ${day(game.end_time)}…`);
+          const result = await evaluate(history, state.abort.signal);
+          if (state !== current) return;
+          state.pending.push(...savePuzzles(game, history, result));
+        }
+        state.done.add(game.url);
+      } else {
+        const left = archives.length;
+        if (left) await loadMonth();
+        if (state !== current) return;
+        if (left === archives.length) {
+          throw new Error(left ? $('status').textContent : 'Aucun autre problème trouvé dans vos parties.');
+        }
+      }
+    }
+    $('progress').hidden = true;
+    showPuzzle(state.pending.shift());
+  } catch (error) {
+    if (state !== current) return;
+    $('progress').hidden = true;
+    $('comment').textContent = error.message;
+  }
+}
+
+function showPuzzle(puzzle) {
+  current.puzzle = puzzle;
+  const white = puzzle.fen.split(' ')[1] === 'w';
+  $('top').textContent = puzzle.opponent;
+  $('bottom').textContent = $('username').value;
+  showSource(puzzle.url);
+  board.set({ orientation: white ? 'white' : 'black' });
+  setPuzzleBoard(puzzle.fen, puzzle.last, true);
+  $('solution').disabled = $('next-puzzle').disabled = false;
+  $('comment').textContent = `Votre partie du ${day(puzzle.date)}. Trouvez le meilleur coup pour les ${white ? 'Blancs' : 'Noirs'}.`;
+}
+
+function setPuzzleBoard(fen, lastMove, playable) {
+  const chess = new Chess(fen);
+  board.cancelMove();
+  board.set({
+    fen, lastMove, check: chess.inCheck(), viewOnly: !playable, turnColor: chess.turn() === 'w' ? 'white' : 'black',
+    movable: { color: 'both', dests: legalMoves(chess) }, drawable: { autoShapes: [] },
+  });
+  board.redrawAll();
+}
+
+function tryMove(from, to) {
+  const { puzzle } = current;
+  playSound();
+  if (from + to === puzzle.best.slice(0, 4)) {
+    const store = loadPuzzles();
+    const saved = store.list.find(sameAs(puzzle));
+    if (saved) { saved.solved = true; storePuzzles(store); }
+    endPuzzle('Bien joué');
+    return;
+  }
+  const { san } = new Chess(puzzle.fen).move({ from, to, promotion: 'q' });
+  setPuzzleBoard(puzzle.fen, puzzle.last, true);
+  $('comment').textContent = `${frenchSan(san)} n'est pas le meilleur coup${san === puzzle.played ? ", c'est celui que vous aviez joué" : ''}. Réessayez.`;
+}
+
+function endPuzzle(prefix) {
+  const { puzzle } = current;
+  const move = new Chess(puzzle.fen).move(puzzle.best);
+  setPuzzleBoard(move.after, [move.from, move.to], false);
+  $('solution').disabled = true;
+  $('comment').textContent = `${prefix} : ${frenchSan(move.san)}. Dans la partie, vous aviez joué ${frenchSan(puzzle.played)}.`;
+}
+
+$('puzzles').onclick = openPuzzles;
+$('next-puzzle').onclick = nextPuzzle;
+$('solution').onclick = () => { playSound(); endPuzzle('Solution'); };
+
+/* ---------- Navigation ---------- */
+
 const target = { first: () => 0, prev: () => current.ply - 1, next: () => current.ply + 1, last: () => current.line.length };
 document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => go(target[b.dataset.go]()); });
 addEventListener('keydown', e => {
   const action = { ArrowLeft: 'prev', ArrowRight: 'next', Home: 'first', End: 'last' }[e.key];
-  if (!action || !current) return;
+  if (!action || !current?.line) return;
   e.preventDefault();
   go(target[action]());
 });

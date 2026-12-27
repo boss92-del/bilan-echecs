@@ -24,6 +24,7 @@
     </div>
   </form>
   <p id="status" role="status"></p>
+  <button id="puzzles" hidden>Problèmes personnalisés</button>
   <ul id="games"></ul>
   <button id="older" hidden>Mois précédent</button>
 </main>
@@ -52,6 +53,10 @@
       <div id="progress"><label for="bar" id="progress-text"></label><progress id="bar" max="1"></progress></div>
       <button id="explore" aria-pressed="false" hidden>Chercher le meilleur coup</button>
       <p id="comment" aria-live="polite"></p>
+      <div class="row puzzle-only">
+        <button id="solution">Voir la solution</button>
+        <button id="next-puzzle">Problème suivant</button>
+      </div>
       <svg id="graph" preserveAspectRatio="none" aria-hidden="true"></svg>
       <p id="opening"></p>
       <table id="summary"></table>

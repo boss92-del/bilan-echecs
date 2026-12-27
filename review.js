@@ -80,3 +80,15 @@ export function buildReview(history, evals, book) {
   });
   return { moves, wins, opening, accuracy: { w: gameAccuracy(moves, wins, 'w'), b: gameAccuracy(moves, wins, 'b') } };
 }
+
+// Positions où le joueur a raté un coup nettement supérieur à tous les autres, sans être déjà perdu.
+export function findPuzzles(history, evals, review, color) {
+  const pov = line => (color === 'w' ? winPercent(line) : 100 - winPercent(line));
+  return history.flatMap((move, i) => {
+    const [best, second] = evals[i];
+    if (move.color !== color || review.moves[i].loss < 10 || !second) return [];
+    if (pov(best) < 40 || pov(best) - pov(second) < 10) return [];
+    const last = history[i - 1];
+    return [{ fen: move.before, best: best.uci, played: move.san, last: last ? [last.from, last.to] : [] }];
+  });
+}
