@@ -3,7 +3,7 @@ import { terminalEval } from './review.js';
 // Pas de limite de temps : un téléphone lent donnerait un autre bilan qu'un ordinateur.
 const LIMITS = 'go depth 16 nodes 600000';
 
-function startEngine() {
+export function startEngine() {
   const worker = new Worker('vendor/stockfish-19-lite-single.js');
   let onLine, onFail;
   worker.onmessage = e => onLine?.(String(e.data));

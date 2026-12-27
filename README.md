@@ -1,6 +1,7 @@
 # Bilan de partie
 
 Bilan de vos parties chess.com : précision, classement des coups, meilleur coup, graphe d'évaluation.
+Le bouton « Chercher le meilleur coup » masque le bilan et rend l'échiquier jouable, pour essayer d'autres coups.
 Fonctionne dans le navigateur, sur ordinateur et mobile. L'analyse (Stockfish) tourne sur votre appareil.
 
 ## Mise en ligne (nécessaire pour le mobile)

@@ -1,7 +1,8 @@
 import { Chess } from './vendor/chess.js';
 import { Chessground } from './vendor/chessground.min.js';
-import { analyseAll } from './engine.js';
-import { buildReview } from './review.js';
+import { analyseAll, startEngine } from './engine.js';
+import { buildReview, terminalEval, winPercent } from './review.js';
+import { playSound } from './sounds.js';
 
 const API = 'https://api.chess.com/pub/player/';
 const KINDS = {
@@ -99,8 +100,12 @@ $('older').onclick = loadMonth;
 
 /* ---------- Bilan ---------- */
 
-const board = Chessground($('board'), { viewOnly: true, animation: { duration: 150 }, drawable: { enabled: false } });
-let current; // { history, start, evals, review, ply, abort }
+const board = Chessground($('board'), {
+  animation: { duration: 150 }, drawable: { enabled: false }, premovable: { enabled: false },
+  movable: { free: false, events: { after: playMove } },
+});
+// line : coups affichés, soit la partie (history), soit la variante essayée en mode exploration.
+let current; // { history, line, start, evals, known, review, exploring, ply, abort }
 
 async function openGame(game, color) {
   const chess = new Chess();
@@ -109,7 +114,7 @@ async function openGame(game, color) {
   if (!history.length) { $('status').textContent = "Cette partie n'a aucun coup à analyser."; return; }
 
   const abort = new AbortController();
-  const state = current = { history, start: history[0].before, ply: 0, abort };
+  const state = current = { history, line: history, start: history[0].before, exploring: false, ply: 0, abort };
   $('home').hidden = true;
   $('review').hidden = false;
   window.history.pushState('review', '');
@@ -128,22 +133,23 @@ async function openGame(game, color) {
   $('progress-text').textContent = 'Analyse en cours…';
   $('bar').hidden = false;
   $('bar').value = 0;
+  $('explore').hidden = true;
   board.set({ orientation: color });
-  board.redrawAll();
-  renderMoves();
-  go(0);
+  setExploring(false);
 
   try {
+    const fens = [state.start, ...history.map(m => m.after)];
     const [book, evals] = await Promise.all([
       getBook(),
-      analyseAll([state.start, ...history.map(m => m.after)], abort.signal, p => {
+      analyseAll(fens, abort.signal, p => {
         $('bar').value = p;
         $('progress-text').textContent = `Analyse en cours… ${Math.round(p * 100)} %`;
       }),
     ]);
     if (state !== current) return;
-    Object.assign(state, { evals, review: buildReview(history, evals, book) });
+    Object.assign(state, { evals, known: new Map(fens.map((fen, i) => [fen, evals[i]])), review: buildReview(history, evals, book) });
     $('progress').hidden = true;
+    $('explore').hidden = false;
     renderSummary(game);
     renderGraph();
     renderMoves();
@@ -184,11 +190,11 @@ function renderSummary(game) {
 }
 
 function renderMoves() {
-  const { history, review } = current;
+  const { line, review, exploring } = current;
   const items = [];
-  history.forEach((move, i) => {
+  line.forEach((move, i) => {
     const button = el('button', { onclick: () => go(i + 1) }, frenchSan(move.san));
-    if (review) button.append(badge(review.moves[i].kind));
+    if (review && !exploring) button.append(badge(review.moves[i].kind));
     if (move.color === 'w' || !i) items.push(el('li', { value: move.before.split(' ')[5] }));
     items.at(-1).append(button);
   });
@@ -207,20 +213,94 @@ function renderGraph() {
   };
 }
 
+function setExploring(exploring) {
+  current.exploring = exploring;
+  if (!exploring) {
+    // Retour à la partie, là où la variante l'a quittée.
+    const { line, history } = current;
+    const split = line.findIndex((move, i) => move !== history[i]);
+    if (split >= 0) current.ply = Math.min(current.ply, split);
+    current.line = history;
+  }
+  $('explore').setAttribute('aria-pressed', exploring);
+  $('explore').textContent = exploring ? 'Revenir au bilan' : 'Chercher le meilleur coup';
+  for (const id of ['graph', 'opening', 'summary']) $(id).toggleAttribute('hidden', exploring);
+  board.set({ viewOnly: !exploring });
+  board.redrawAll();
+  renderMoves();
+  go(current.ply);
+}
+$('explore').onclick = () => setExploring(!current.exploring);
+
+function playMove(from, to) {
+  const { line, ply, start } = current;
+  // shortcut: promotion toujours en dame ; proposer un choix si les sous-promotions manquent.
+  const move = new Chess(line[ply - 1]?.after ?? start).move({ from, to, promotion: 'q' });
+  if (line[ply]?.lan !== move.lan) {
+    current.line = [...line.slice(0, ply), move];
+    renderMoves();
+  }
+  go(ply + 1);
+}
+
+// Un seul moteur, une position à la fois ; celles que l'utilisateur a déjà quittées sont sautées.
+let explorer, queue = Promise.resolve();
+function findBest(state, fen) {
+  queue = queue.then(async () => {
+    const wanted = () => state === current && state.exploring && (state.line[state.ply - 1]?.after ?? state.start) === fen;
+    if (!wanted() || state.known.has(fen)) return;
+    try {
+      if (!explorer) { explorer = startEngine(); await explorer.init(); }
+      state.known.set(fen, terminalEval(fen) ?? await explorer.analyse(fen));
+      if (wanted()) go(state.ply);
+    } catch (error) {
+      explorer?.stop();
+      explorer = null;
+      if (wanted()) $('comment').textContent = `Analyse interrompue : ${error.message}`;
+    }
+  });
+}
+
+function legalMoves(chess) {
+  const dests = new Map();
+  for (const { from, to } of chess.moves({ verbose: true })) dests.set(from, [...(dests.get(from) ?? []), to]);
+  return dests;
+}
+
+function showEval(line) {
+  $('evalbar').firstElementChild.style.height = `${winPercent(line)}%`;
+  $('evalbar').setAttribute('aria-label', `Évaluation : ${formatEval(line)}`);
+}
+
 function formatEval(line) {
   if (line.mate != null) return line.over ? 'Mat' : `M${Math.abs(line.mate)}`;
   return (line.cp > 0 ? '+' : line.cp < 0 ? '−' : '') + number(Math.abs(line.cp) / 100);
 }
 
 function go(ply) {
-  const { history, evals, review } = current;
-  ply = current.ply = Math.min(history.length, Math.max(0, ply));
-  const move = history[ply - 1];
+  const { line: moves, evals, known, review, exploring, ply: before } = current;
+  ply = current.ply = Math.min(moves.length, Math.max(0, ply));
+  const move = moves[ply - 1];
   const fen = move ? move.after : current.start;
+  const chess = new Chess(fen);
+  if (ply !== before) playSound(!exploring && ply > before && review?.moves[ply - 1].kind === 'brilliant');
   const shapes = [];
   const comment = [];
 
-  if (review) {
+  if (exploring) {
+    const line = known.get(fen)?.[0];
+    if (!line) {
+      comment.push('Recherche du meilleur coup…');
+      findBest(current, fen);
+    } else {
+      if (line.over) comment.push(line.mate ? 'Échec et mat.' : 'Partie nulle.');
+      else {
+        comment.push(`Meilleur coup : ${frenchSan(new Chess(fen).move(line.uci).san)}. Évaluation : ${formatEval(line)}`);
+        shapes.push({ orig: line.uci.slice(0, 2), dest: line.uci.slice(2, 4), brush: 'green' });
+      }
+      showEval(line);
+    }
+  } else if (review) {
     const line = evals[ply][0];
     if (move) {
       const { kind } = review.moves[ply - 1];
@@ -235,8 +315,7 @@ function go(ply) {
       }
     }
     comment.push(`Évaluation : ${formatEval(line)}`);
-    $('evalbar').firstElementChild.style.height = `${review.wins[ply]}%`;
-    $('evalbar').setAttribute('aria-label', `Évaluation : ${formatEval(line)}`);
+    showEval(line);
     const cursor = $('graph').querySelector('.cursor');
     cursor.setAttribute('x1', ply);
     cursor.setAttribute('x2', ply);
@@ -244,10 +323,13 @@ function go(ply) {
     $('evalbar').firstElementChild.style.height = '50%';
   }
 
+  board.cancelMove();
   board.set({
     fen,
+    turnColor: chess.turn() === 'w' ? 'white' : 'black',
+    movable: exploring ? { color: 'both', dests: legalMoves(chess) } : { color: undefined },
     lastMove: move ? [move.from, move.to] : [],
-    check: new Chess(fen).inCheck(),
+    check: chess.inCheck(),
     drawable: { autoShapes: shapes },
   });
   $('comment').replaceChildren(...comment);
@@ -257,10 +339,10 @@ function go(ply) {
   // Fait défiler la liste seule, jamais la page.
   if (active) $('moves').scrollTop = active.offsetTop - $('moves').clientHeight / 2;
   document.querySelectorAll('[data-go="first"],[data-go="prev"]').forEach(b => { b.disabled = ply === 0; });
-  document.querySelectorAll('[data-go="next"],[data-go="last"]').forEach(b => { b.disabled = ply === history.length; });
+  document.querySelectorAll('[data-go="next"],[data-go="last"]').forEach(b => { b.disabled = ply === moves.length; });
 }
 
-const target = { first: () => 0, prev: () => current.ply - 1, next: () => current.ply + 1, last: () => current.history.length };
+const target = { first: () => 0, prev: () => current.ply - 1, next: () => current.ply + 1, last: () => current.line.length };
 document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => go(target[b.dataset.go]()); });
 addEventListener('keydown', e => {
   const action = { ArrowLeft: 'prev', ArrowRight: 'next', Home: 'first', End: 'last' }[e.key];
