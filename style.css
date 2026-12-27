@@ -1,0 +1,69 @@
+:root { color-scheme: dark; --bg: #1d2328; --card: #283037; --line: #3a444d; --text: #eef1f3; --muted: #a9b4bd; --accent: #2f7d6d; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 16px max(16px, env(safe-area-inset-left)) 32px; }
+#home { max-width: 640px; }
+h1 { font-size: 1.5rem; }
+button, input { font: inherit; color: inherit; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 0 14px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid #8fd3c4; outline-offset: 1px; }
+.primary { background: var(--accent); border-color: var(--accent); }
+a { color: #8fd3c4; }
+.row { display: flex; gap: 8px; align-items: center; }
+label { display: block; margin-bottom: 6px; color: var(--muted); }
+#username { flex: 1; min-width: 0; }
+
+#games { list-style: none; padding: 0; }
+#games button { width: 100%; display: grid; grid-template-columns: 5rem 1fr; gap: 0 12px; text-align: left; padding: 10px 14px; margin-bottom: 8px; }
+.result { grid-row: span 2; align-self: center; font-weight: 600; }
+.win { color: #9ccb6a; } .loss { color: #ff8d7e; } .draw { color: var(--muted); }
+.opponent { overflow-wrap: anywhere; }
+.meta { color: var(--muted); font-size: .875rem; }
+
+#review header { justify-content: space-between; margin-bottom: 8px; }
+.layout { display: grid; gap: 16px; }
+.board-side { min-width: 0; }
+.board-row { display: flex; gap: 8px; }
+.board-box { flex: 1; aspect-ratio: 1; min-width: 0; }
+#board { width: 100%; height: 100%; }
+.player { margin: 6px 0; font-weight: 600; overflow-wrap: anywhere; }
+#evalbar { width: 14px; background: #0e1113; border-radius: 3px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+#evalbar.flipped { justify-content: flex-start; }
+#evalbar div { background: #f2f2ee; transition: height .2s; }
+nav button { flex: 1; font-weight: 600; }
+
+.panel { min-width: 0; background: var(--card); border-radius: 8px; padding: 14px; }
+progress { width: 100%; accent-color: #8fd3c4; }
+#comment { margin: 0 0 12px; min-height: 3em; }
+#comment .badge { margin: 0 8px 0 0; }
+#graph { display: block; width: 100%; height: 72px; background: #0e1113; border-radius: 4px; cursor: pointer; }
+#graph:empty { display: none; }
+#graph polygon { fill: #d9ddd8; }
+#graph line { vector-effect: non-scaling-stroke; stroke: #7a868f; }
+#graph .cursor { stroke: #1baca6; stroke-width: 2; }
+#opening { color: var(--muted); margin: 10px 0; }
+.badge { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: #fff; font-size: 12px; font-weight: 700; line-height: 1; margin-left: 6px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 4px 6px; text-align: center; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+tbody th { text-align: left; font-weight: 400; }
+tbody .badge { margin: 0 8px 0 0; }
+.accuracy > * { font-size: 1.25rem; font-weight: 700; padding-bottom: 10px; }
+#moves { position: relative; max-height: 260px; overflow-y: auto; margin: 12px 0 0; padding-left: 2.6em; }
+#moves li::marker { color: var(--muted); }
+#moves button { width: 48%; min-height: 36px; border-color: transparent; background: none; text-align: left; padding: 0 8px; }
+#moves [aria-current] { background: var(--line); }
+
+@media (min-width: 900px) {
+  .layout { grid-template-columns: minmax(0, min(620px, calc(100vh - 190px))) minmax(320px, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* chessground place les coordonnées en pixels fixes, faux sur petit échiquier. */
+.cg-wrap coords coord { flex: 1 1 0; }
+.cg-wrap coords.files { left: 0; text-align: right; }
+.cg-wrap coords.files coord { padding-right: 3px; }
+.cg-wrap coords.ranks { top: 0; left: 3px; }
+.cg-wrap coords.ranks coord { transform: none; }

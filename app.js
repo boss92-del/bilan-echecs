@@ -1,0 +1,281 @@
+import { Chess } from './vendor/chess.js';
+import { Chessground } from './vendor/chessground.min.js';
+import { analyseAll } from './engine.js';
+import { buildReview } from './review.js';
+
+const API = 'https://api.chess.com/pub/player/';
+const KINDS = {
+  brilliant: ['Brillant', '!!', '#1baca6'],
+  great: ['Très bon', '!', '#5b8bb0'],
+  best: ['Meilleur', '★', '#7fa650'],
+  excellent: ['Excellent', '✓', '#7fa650'],
+  good: ['Bon', '+', '#77915f'],
+  book: ['Théorique', 'T', '#a88865'],
+  inaccuracy: ['Imprécision', '?!', '#e0ac2b'],
+  mistake: ['Erreur', '?', '#e58f2a'],
+  miss: ['Occasion manquée', '×', '#ee6b55'],
+  blunder: ['Gaffe', '??', '#ca3431'],
+};
+const DRAWS = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient'];
+const PACE = { bullet: 'Bullet', blitz: 'Blitz', rapid: 'Rapide', daily: 'Différé' };
+
+const $ = id => document.getElementById(id);
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const frenchSan = san => san.replace(/[KQRBN]/g, p => ({ K: 'R', Q: 'D', R: 'T', B: 'F', N: 'C' })[p]);
+const number = x => x.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/* ---------- Accueil : pseudo et liste des parties ---------- */
+
+let user, archives = [], loadId = 0;
+
+async function getJson(url) {
+  let response;
+  try { response = await fetch(url); } catch { throw new Error('chess.com est injoignable. Vérifiez votre connexion.'); }
+  if (response.status === 404) throw new Error('Joueur introuvable sur chess.com.');
+  if (response.status === 429) throw new Error('Trop de requêtes vers chess.com. Réessayez dans une minute.');
+  if (!response.ok) throw new Error(`chess.com a répondu par une erreur (${response.status}).`);
+  return response.json();
+}
+
+async function connect(name) {
+  const id = ++loadId;
+  user = name.toLowerCase();
+  archives = [];
+  $('games').replaceChildren();
+  $('older').hidden = true;
+  $('status').textContent = 'Chargement des parties…';
+  try {
+    const found = (await getJson(`${API}${encodeURIComponent(user)}/games/archives`)).archives;
+    if (id !== loadId) return;
+    archives = found;
+    localStorage.setItem('username', name);
+    if (archives.length) await loadMonth();
+    else $('status').textContent = 'Aucune partie terminée pour ce joueur.';
+  } catch (error) {
+    if (id === loadId) $('status').textContent = error.message;
+  }
+}
+
+async function loadMonth() {
+  const id = loadId;
+  $('older').disabled = true;
+  $('status').textContent = 'Chargement des parties…';
+  try {
+    const { games } = await getJson(archives.at(-1));
+    if (id !== loadId) return;
+    archives.pop();
+    // Les variantes (Chess960, etc.) ne suivent pas les règles gérées ici.
+    const playable = games.filter(g => g.rules === 'chess' && g.pgn).reverse();
+    $('games').append(...playable.map(gameRow));
+    $('status').textContent = $('games').children.length ? '' : 'Aucune partie classique ce mois-ci.';
+  } catch (error) {
+    if (id === loadId) $('status').textContent = error.message;
+  } finally {
+    if (id === loadId) { $('older').disabled = false; $('older').hidden = !archives.length; }
+  }
+}
+
+function gameRow(game) {
+  const color = game.white.username.toLowerCase() === user ? 'white' : 'black';
+  const other = game[color === 'white' ? 'black' : 'white'];
+  const { result } = game[color];
+  const [label, css] = result === 'win' ? ['Victoire', 'win'] : DRAWS.includes(result) ? ['Nulle', 'draw'] : ['Défaite', 'loss'];
+  return el('li', {}, el('button', { onclick: () => openGame(game, color) },
+    el('span', { className: `result ${css}`, textContent: label }),
+    el('span', { className: 'opponent', textContent: `${other.username} (${other.rating})` }),
+    el('span', { className: 'meta', textContent: [
+      color === 'white' ? 'Blancs' : 'Noirs',
+      PACE[game.time_class] ?? game.time_class,
+      new Date(game.end_time * 1000).toLocaleDateString('fr-FR'),
+    ].join(' · ') })));
+}
+
+$('login').onsubmit = e => { e.preventDefault(); connect($('username').value); };
+$('older').onclick = loadMonth;
+
+/* ---------- Bilan ---------- */
+
+const board = Chessground($('board'), { viewOnly: true, animation: { duration: 150 }, drawable: { enabled: false } });
+let current; // { history, start, evals, review, ply, abort }
+
+async function openGame(game, color) {
+  const chess = new Chess();
+  try { chess.loadPgn(game.pgn); } catch { $('status').textContent = 'Cette partie est illisible.'; return; }
+  const history = chess.history({ verbose: true });
+  if (!history.length) { $('status').textContent = "Cette partie n'a aucun coup à analyser."; return; }
+
+  const abort = new AbortController();
+  const state = current = { history, start: history[0].before, ply: 0, abort };
+  $('home').hidden = true;
+  $('review').hidden = false;
+  window.history.pushState('review', '');
+  scrollTo(0, 0);
+
+  const name = side => `${game[side].username} (${game[side].rating})`;
+  $('top').textContent = name(color === 'white' ? 'black' : 'white');
+  $('bottom').textContent = name(color);
+  $('evalbar').classList.toggle('flipped', color === 'black');
+  $('source').href = game.url;
+  $('source').hidden = !/^https:\/\/www\.chess\.com\//.test(game.url);
+  $('opening').textContent = '';
+  $('summary').replaceChildren();
+  $('graph').replaceChildren();
+  $('progress').hidden = false;
+  $('progress-text').textContent = 'Analyse en cours…';
+  $('bar').hidden = false;
+  $('bar').value = 0;
+  board.set({ orientation: color });
+  board.redrawAll();
+  renderMoves();
+  go(0);
+
+  try {
+    const [book, evals] = await Promise.all([
+      getBook(),
+      analyseAll([state.start, ...history.map(m => m.after)], abort.signal, p => {
+        $('bar').value = p;
+        $('progress-text').textContent = `Analyse en cours… ${Math.round(p * 100)} %`;
+      }),
+    ]);
+    if (state !== current) return;
+    Object.assign(state, { evals, review: buildReview(history, evals, book) });
+    $('progress').hidden = true;
+    renderSummary(game);
+    renderGraph();
+    renderMoves();
+    go(state.ply);
+  } catch (error) {
+    if (state !== current) return;
+    abort.abort();
+    $('bar').hidden = true;
+    $('progress-text').textContent = `Analyse interrompue : ${error.message}`;
+  }
+}
+
+async function getBook() {
+  const response = await fetch('book.json');
+  if (!response.ok) throw new Error("le livre d'ouvertures n'a pas pu être chargé.");
+  return response.json();
+}
+
+function badge(kind) {
+  const [label, symbol, color] = KINDS[kind];
+  const node = el('span', { className: 'badge', textContent: symbol, title: label });
+  node.style.background = color;
+  return node;
+}
+
+function renderSummary(game) {
+  const { moves, accuracy, opening } = current.review;
+  $('opening').textContent = opening && `Ouverture : ${opening}`;
+  const count = (kind, color) => moves.filter(m => m.kind === kind && m.color === color).length;
+  const row = (head, w, b, className = '') => el('tr', { className },
+    el('th', { scope: 'row' }, ...head), el('td', { textContent: w }), el('td', { textContent: b }));
+  const percent = x => (x == null ? '–' : number(x));
+  $('summary').replaceChildren(
+    el('thead', {}, el('tr', {}, el('td'),
+      el('th', { scope: 'col', textContent: game.white.username }), el('th', { scope: 'col', textContent: game.black.username }))),
+    el('tbody', {}, row(['Précision'], percent(accuracy.w), percent(accuracy.b), 'accuracy'),
+      ...Object.keys(KINDS).map(k => row([badge(k), KINDS[k][0]], count(k, 'w'), count(k, 'b')))));
+}
+
+function renderMoves() {
+  const { history, review } = current;
+  const items = [];
+  history.forEach((move, i) => {
+    const button = el('button', { onclick: () => go(i + 1) }, frenchSan(move.san));
+    if (review) button.append(badge(review.moves[i].kind));
+    if (move.color === 'w' || !i) items.push(el('li', { value: move.before.split(' ')[5] }));
+    items.at(-1).append(button);
+  });
+  $('moves').replaceChildren(...items);
+}
+
+function renderGraph() {
+  const { wins } = current.review;
+  const svg = $('graph'), last = wins.length - 1;
+  svg.setAttribute('viewBox', `0 0 ${last} 100`);
+  const points = wins.map((w, i) => `${i},${100 - w}`).join(' ');
+  svg.innerHTML = `<polygon points="0,100 ${points} ${last},100"/><line class="half" x1="0" x2="${last}" y1="50" y2="50"/><line class="cursor" y1="0" y2="100"/>`;
+  svg.onclick = e => {
+    const box = svg.getBoundingClientRect();
+    go(Math.round((e.clientX - box.left) / box.width * last));
+  };
+}
+
+function formatEval(line) {
+  if (line.mate != null) return line.over ? 'Mat' : `M${Math.abs(line.mate)}`;
+  return (line.cp > 0 ? '+' : line.cp < 0 ? '−' : '') + number(Math.abs(line.cp) / 100);
+}
+
+function go(ply) {
+  const { history, evals, review } = current;
+  ply = current.ply = Math.min(history.length, Math.max(0, ply));
+  const move = history[ply - 1];
+  const fen = move ? move.after : current.start;
+  const shapes = [];
+  const comment = [];
+
+  if (review) {
+    const line = evals[ply][0];
+    if (move) {
+      const { kind } = review.moves[ply - 1];
+      const [label, symbol, color] = KINDS[kind];
+      comment.push(badge(kind), `${frenchSan(move.san)} : ${label.toLowerCase()}. `);
+      shapes.push({ orig: move.to, label: { text: symbol, fill: color } });
+      const best = evals[ply - 1][0].uci;
+      if (kind !== 'book' && best !== move.lan) {
+        const san = new Chess(move.before).move(best).san;
+        comment.push(`Le meilleur coup était ${frenchSan(san)}. `);
+        shapes.push({ orig: best.slice(0, 2), dest: best.slice(2, 4), brush: 'green' });
+      }
+    }
+    comment.push(`Évaluation : ${formatEval(line)}`);
+    $('evalbar').firstElementChild.style.height = `${review.wins[ply]}%`;
+    $('evalbar').setAttribute('aria-label', `Évaluation : ${formatEval(line)}`);
+    const cursor = $('graph').querySelector('.cursor');
+    cursor.setAttribute('x1', ply);
+    cursor.setAttribute('x2', ply);
+  } else {
+    $('evalbar').firstElementChild.style.height = '50%';
+  }
+
+  board.set({
+    fen,
+    lastMove: move ? [move.from, move.to] : [],
+    check: new Chess(fen).inCheck(),
+    drawable: { autoShapes: shapes },
+  });
+  $('comment').replaceChildren(...comment);
+  $('moves').querySelector('[aria-current]')?.removeAttribute('aria-current');
+  const active = $('moves').querySelectorAll('button')[ply - 1];
+  active?.setAttribute('aria-current', 'true');
+  // Fait défiler la liste seule, jamais la page.
+  if (active) $('moves').scrollTop = active.offsetTop - $('moves').clientHeight / 2;
+  document.querySelectorAll('[data-go="first"],[data-go="prev"]').forEach(b => { b.disabled = ply === 0; });
+  document.querySelectorAll('[data-go="next"],[data-go="last"]').forEach(b => { b.disabled = ply === history.length; });
+}
+
+const target = { first: () => 0, prev: () => current.ply - 1, next: () => current.ply + 1, last: () => current.history.length };
+document.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => go(target[b.dataset.go]()); });
+addEventListener('keydown', e => {
+  const action = { ArrowLeft: 'prev', ArrowRight: 'next', Home: 'first', End: 'last' }[e.key];
+  if (!action || !current) return;
+  e.preventDefault();
+  go(target[action]());
+});
+
+$('back').onclick = () => window.history.back();
+addEventListener('popstate', () => {
+  current?.abort.abort();
+  current = null;
+  $('review').hidden = true;
+  $('home').hidden = false;
+});
+
+const saved = localStorage.getItem('username');
+if (saved) { $('username').value = saved; connect(saved); }
