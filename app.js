@@ -496,6 +496,11 @@ addEventListener('keydown', e => {
   go(target[action]());
 });
 
+$('flip').onclick = () => {
+  board.toggleOrientation();
+  $('evalbar').classList.toggle('flipped');
+  [$('top').textContent, $('bottom').textContent] = [$('bottom').textContent, $('top').textContent];
+};
 $('back').onclick = () => window.history.back();
 addEventListener('popstate', () => {
   current?.abort.abort();
